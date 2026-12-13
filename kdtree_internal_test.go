@@ -10,9 +10,9 @@ import (
 // package without the public test helpers.
 type scalar float64
 
-func (s scalar) Dim() int                 { return 1 }
-func (s scalar) GetValue(dim int) float64 { return float64(s) }
-func (s scalar) Distance(p Point) float64 { return math.Abs(float64(s) - p.GetValue(0)) }
+func (s scalar) Dim() int                  { return 1 }
+func (s scalar) GetValue(dim int) float64  { return float64(s) }
+func (s scalar) Distance(o scalar) float64 { return math.Abs(float64(s - o)) }
 func (s scalar) PlaneDistance(val float64, dim int) float64 {
 	return math.Abs(float64(s) - val)
 }
@@ -21,7 +21,7 @@ func TestSelectKth(t *testing.T) {
 	r := rand.New(rand.NewSource(2))
 	for iter := 0; iter < 500; iter++ {
 		n := 1 + r.Intn(50)
-		points := make([]Point, n)
+		points := make([]scalar, n)
 		for i := range points {
 			if iter%2 == 0 {
 				// Few distinct values, so many points are equal.

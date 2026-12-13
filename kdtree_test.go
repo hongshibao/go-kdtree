@@ -9,19 +9,24 @@ import (
 	"github.com/hongshibao/go-kdtree"
 )
 
+func squaredDistance(a, b []float64) float64 {
+	var ret float64
+	for i := range a {
+		tmp := a[i] - b[i]
+		ret += tmp * tmp
+	}
+	return ret
+}
+
+// EuclideanPoint is a pointer-type point using the squared Euclidean distance.
 type EuclideanPoint struct {
 	kdtree.PointBase
 }
 
-var _ kdtree.Point = (*EuclideanPoint)(nil)
+var _ kdtree.Point[*EuclideanPoint] = (*EuclideanPoint)(nil)
 
-func (p *EuclideanPoint) Distance(other kdtree.Point) float64 {
-	var ret float64
-	for i := 0; i < p.Dim(); i++ {
-		tmp := p.GetValue(i) - other.GetValue(i)
-		ret += tmp * tmp
-	}
-	return ret
+func (p *EuclideanPoint) Distance(other *EuclideanPoint) float64 {
+	return squaredDistance(p.Vec, other.Vec)
 }
 
 func (p *EuclideanPoint) PlaneDistance(val float64, dim int) float64 {
@@ -36,7 +41,33 @@ func NewEuclideanPoint(vals ...float64) *EuclideanPoint {
 	return ret
 }
 
-func equal(p1 kdtree.Point, p2 kdtree.Point) bool {
+// ValuePoint is like EuclideanPoint but a value type, so trees of non-pointer
+// points are tested too.
+type ValuePoint struct {
+	kdtree.PointBase
+}
+
+var _ kdtree.Point[ValuePoint] = ValuePoint{}
+
+func (p ValuePoint) Distance(other ValuePoint) float64 {
+	return squaredDistance(p.Vec, other.Vec)
+}
+
+func (p ValuePoint) PlaneDistance(val float64, dim int) float64 {
+	tmp := p.GetValue(dim) - val
+	return tmp * tmp
+}
+
+func NewValuePoint(vals ...float64) ValuePoint {
+	return ValuePoint{PointBase: kdtree.NewPointBase(vals)}
+}
+
+type coordinates interface {
+	Dim() int
+	GetValue(dim int) float64
+}
+
+func equal(p1, p2 coordinates) bool {
 	for i := 0; i < p1.Dim(); i++ {
 		if p1.GetValue(i) != p2.GetValue(i) {
 			return false
@@ -45,7 +76,8 @@ func equal(p1 kdtree.Point, p2 kdtree.Point) bool {
 	return true
 }
 
-func checkKNNResult(t *testing.T, ans []kdtree.Point, points ...kdtree.Point) {
+func checkKNNResult(t *testing.T, ans []*EuclideanPoint, points ...*EuclideanPoint) {
+	t.Helper()
 	if len(ans) != len(points) {
 		t.Fatal("KNN result length error")
 	}
@@ -58,7 +90,7 @@ func checkKNNResult(t *testing.T, ans []kdtree.Point, points ...kdtree.Point) {
 
 // mustNew builds a tree and fails the test or benchmark if New returns an
 // error.
-func mustNew(tb testing.TB, points []kdtree.Point) *kdtree.KDTree {
+func mustNew[P kdtree.Point[P]](tb testing.TB, points []P) *kdtree.KDTree[P] {
 	tb.Helper()
 	tree, err := kdtree.New(points)
 	if err != nil {
@@ -74,7 +106,7 @@ func TestKNN(t *testing.T) {
 		p2 := NewEuclideanPoint(0.0, 0.0, 1.0)
 		p3 := NewEuclideanPoint(0.0, 1.0, 0.0)
 		p4 := NewEuclideanPoint(1.0, 0.0, 0.0)
-		points := make([]kdtree.Point, 0)
+		points := make([]*EuclideanPoint, 0)
 		points = append(points, p1)
 		points = append(points, p2)
 		points = append(points, p3)
@@ -92,7 +124,7 @@ func TestKNN(t *testing.T) {
 		p5 := NewEuclideanPoint(0.0, 0.0, 0.0)
 		p6 := NewEuclideanPoint(0.0, 0.0, 0.1)
 		p7 := NewEuclideanPoint(1.0, 1.0, 1.0)
-		points := make([]kdtree.Point, 0)
+		points := make([]*EuclideanPoint, 0)
 		points = append(points, p1)
 		points = append(points, p2)
 		points = append(points, p3)
@@ -114,7 +146,7 @@ func TestKNN(t *testing.T) {
 	}
 	// case 3
 	{
-		points := []kdtree.Point{
+		points := []*EuclideanPoint{
 			NewEuclideanPoint(0.0, 0.0, 0.0),
 			NewEuclideanPoint(0.0, 0.0, 1.0),
 			NewEuclideanPoint(0.0, 1.0, 0.0),
@@ -132,7 +164,7 @@ func TestKNN(t *testing.T) {
 	}
 	// case 4
 	{
-		points := []kdtree.Point{
+		points := []*EuclideanPoint{
 			NewEuclideanPoint(0.0, 0.0, 0.0),
 			NewEuclideanPoint(0.0, 0.0, 0.0),
 			NewEuclideanPoint(0.0, 0.0, 0.0),
@@ -145,8 +177,8 @@ func TestKNN(t *testing.T) {
 	}
 }
 
-func randomPoints(r *rand.Rand, n, dim int, grid bool) []kdtree.Point {
-	points := make([]kdtree.Point, n)
+func randomPoints[P any](r *rand.Rand, n, dim int, grid bool, newPoint func(...float64) P) []P {
+	points := make([]P, n)
 	for i := range points {
 		vals := make([]float64, dim)
 		for j := range vals {
@@ -157,12 +189,12 @@ func randomPoints(r *rand.Rand, n, dim int, grid bool) []kdtree.Point {
 				vals[j] = r.Float64()
 			}
 		}
-		points[i] = NewEuclideanPoint(vals...)
+		points[i] = newPoint(vals...)
 	}
 	return points
 }
 
-func bruteForceDistances(points []kdtree.Point, target kdtree.Point, k int) []float64 {
+func bruteForceDistances[P kdtree.Point[P]](points []P, target P, k int) []float64 {
 	dists := make([]float64, len(points))
 	for i, p := range points {
 		dists[i] = target.Distance(p)
@@ -174,16 +206,16 @@ func bruteForceDistances(points []kdtree.Point, target kdtree.Point, k int) []fl
 	return dists[:k]
 }
 
-func TestKNNMatchesBruteForce(t *testing.T) {
+func checkMatchesBruteForce[P kdtree.Point[P]](t *testing.T, newPoint func(...float64) P) {
 	r := rand.New(rand.NewSource(1))
 	for iter := 0; iter < 300; iter++ {
 		dim := 1 + r.Intn(4)
 		n := 1 + r.Intn(200)
 		grid := iter%2 == 0
-		points := randomPoints(r, n, dim, grid)
+		points := randomPoints(r, n, dim, grid, newPoint)
 		tree := mustNew(t, points)
 		for q := 0; q < 20; q++ {
-			target := randomPoints(r, 1, dim, grid)[0]
+			target := randomPoints(r, 1, dim, grid, newPoint)[0]
 			k := 1 + r.Intn(n+3)
 			got := tree.KNN(target, k)
 			want := bruteForceDistances(points, target, k)
@@ -199,9 +231,55 @@ func TestKNNMatchesBruteForce(t *testing.T) {
 	}
 }
 
+func TestKNNMatchesBruteForce(t *testing.T) {
+	t.Run("pointer", func(t *testing.T) { checkMatchesBruteForce(t, NewEuclideanPoint) })
+	t.Run("value", func(t *testing.T) { checkMatchesBruteForce(t, NewValuePoint) })
+}
+
+// AnyPoint lets one tree hold points of different types.
+type AnyPoint interface {
+	kdtree.Point[AnyPoint]
+}
+
+// taggedPoint implements AnyPoint with value methods, so both taggedPoint and
+// *taggedPoint are AnyPoints of different dynamic types.
+type taggedPoint struct {
+	kdtree.PointBase
+}
+
+func (p taggedPoint) Distance(other AnyPoint) float64 {
+	var ret float64
+	for i := 0; i < p.Dim(); i++ {
+		tmp := p.GetValue(i) - other.GetValue(i)
+		ret += tmp * tmp
+	}
+	return ret
+}
+
+func (p taggedPoint) PlaneDistance(val float64, dim int) float64 {
+	tmp := p.GetValue(dim) - val
+	return tmp * tmp
+}
+
+func TestInterfacePointType(t *testing.T) {
+	near := &taggedPoint{kdtree.NewPointBase([]float64{1.0, 1.0})}
+	tree := mustNew(t, []AnyPoint{
+		taggedPoint{kdtree.NewPointBase([]float64{0.0, 0.0})},
+		near,
+		taggedPoint{kdtree.NewPointBase([]float64{5.0, 5.0})},
+	})
+	ans := tree.KNN(taggedPoint{kdtree.NewPointBase([]float64{0.9, 0.9})}, 2)
+	if len(ans) != 2 || ans[0] != AnyPoint(near) {
+		t.Fatalf("expected the *taggedPoint at (1, 1) first, actual: %v", ans)
+	}
+	if p, ok := ans[1].(taggedPoint); !ok || !equal(p, NewValuePoint(0.0, 0.0)) {
+		t.Errorf("expected the taggedPoint at (0, 0) second, actual: %v", ans[1])
+	}
+}
+
 func TestKNNEdgeCases(t *testing.T) {
 	target := NewEuclideanPoint(0.0, 0.0)
-	tree := mustNew(t, []kdtree.Point{NewEuclideanPoint(0.0, 0.0), NewEuclideanPoint(1.0, 1.0)})
+	tree := mustNew(t, []*EuclideanPoint{NewEuclideanPoint(0.0, 0.0), NewEuclideanPoint(1.0, 1.0)})
 	for _, k := range []int{0, -1} {
 		if ans := tree.KNN(target, k); ans != nil {
 			t.Errorf("KNN with k=%d: expected nil, actual: %v", k, ans)
@@ -211,7 +289,7 @@ func TestKNNEdgeCases(t *testing.T) {
 		t.Errorf("KNN with k > size: expected 2 points, actual: %v", len(ans))
 	}
 
-	for name, empty := range map[string]*kdtree.KDTree{"empty": mustNew(t, nil), "nil": nil} {
+	for name, empty := range map[string]*kdtree.KDTree[*EuclideanPoint]{"empty": mustNew[*EuclideanPoint](t, nil), "nil": nil} {
 		if empty.Dim() != 0 {
 			t.Errorf("%s tree: expected Dim 0, actual: %v", name, empty.Dim())
 		}
@@ -219,17 +297,17 @@ func TestKNNEdgeCases(t *testing.T) {
 			t.Errorf("%s tree: expected nil, actual: %v", name, ans)
 		}
 	}
-	if tree, err := kdtree.New([]kdtree.Point{}); tree == nil || err != nil {
+	if tree, err := kdtree.New([]*EuclideanPoint{}); tree == nil || err != nil {
 		t.Errorf("New with no points: got %v, %v; want an empty tree and no error", tree, err)
 	}
 }
 
 func TestNewDoesNotModifyInput(t *testing.T) {
-	points := []kdtree.Point{
+	points := []*EuclideanPoint{
 		NewEuclideanPoint(5.0), NewEuclideanPoint(4.0), NewEuclideanPoint(3.0),
 		NewEuclideanPoint(2.0), NewEuclideanPoint(1.0),
 	}
-	orig := append([]kdtree.Point(nil), points...)
+	orig := append([]*EuclideanPoint(nil), points...)
 	mustNew(t, points)
 	for i := range points {
 		if points[i] != orig[i] {
@@ -255,11 +333,11 @@ func expectPanicWith(t *testing.T, name string, want error, f func()) {
 func TestDimensionChecks(t *testing.T) {
 	for _, c := range []struct {
 		name   string
-		points []kdtree.Point
+		points []*EuclideanPoint
 		want   error
 	}{
-		{"zero-dimension points", []kdtree.Point{NewEuclideanPoint(), NewEuclideanPoint()}, kdtree.ErrZeroDimensions},
-		{"mixed-dimension points", []kdtree.Point{NewEuclideanPoint(0.0, 0.0), NewEuclideanPoint(0.0, 0.0, 0.0)}, kdtree.ErrDimensionMismatch},
+		{"zero-dimension points", []*EuclideanPoint{NewEuclideanPoint(), NewEuclideanPoint()}, kdtree.ErrZeroDimensions},
+		{"mixed-dimension points", []*EuclideanPoint{NewEuclideanPoint(0.0, 0.0), NewEuclideanPoint(0.0, 0.0, 0.0)}, kdtree.ErrDimensionMismatch},
 	} {
 		tree, err := kdtree.New(c.points)
 		if tree != nil || !errors.Is(err, c.want) {
@@ -267,14 +345,14 @@ func TestDimensionChecks(t *testing.T) {
 		}
 	}
 
-	tree := mustNew(t, []kdtree.Point{NewEuclideanPoint(0.0, 0.0, 0.0), NewEuclideanPoint(1.0, 1.0, 1.0)})
+	tree := mustNew(t, []*EuclideanPoint{NewEuclideanPoint(0.0, 0.0, 0.0), NewEuclideanPoint(1.0, 1.0, 1.0)})
 	expectPanicWith(t, "target with wrong dimension", kdtree.ErrDimensionMismatch, func() {
 		tree.KNN(NewEuclideanPoint(0.0, 0.0), 1)
 	})
 }
 
 func TestManyDuplicates(t *testing.T) {
-	points := make([]kdtree.Point, 20000)
+	points := make([]*EuclideanPoint, 20000)
 	for i := range points {
 		points[i] = NewEuclideanPoint(1.0, 1.0, 1.0)
 	}
@@ -287,18 +365,17 @@ func TestManyDuplicates(t *testing.T) {
 func TestDeprecatedNewKDTree(t *testing.T) {
 	p1 := NewEuclideanPoint(0.0, 0.0)
 	p2 := NewEuclideanPoint(1.0, 1.0)
-	tree := kdtree.NewKDTree([]kdtree.Point{p2, p1})
+	tree := kdtree.NewKDTree([]*EuclideanPoint{p2, p1})
 	checkKNNResult(t, tree.KNN(NewEuclideanPoint(0.1, 0.1), 2), p1, p2)
 
-	// NewKDTree keeps its old signature, so it panics where New returns an
-	// error.
+	// NewKDTree panics where New returns an error.
 	expectPanicWith(t, "NewKDTree with mixed dimensions", kdtree.ErrDimensionMismatch, func() {
-		kdtree.NewKDTree([]kdtree.Point{NewEuclideanPoint(0.0), NewEuclideanPoint(0.0, 0.0)})
+		kdtree.NewKDTree([]*EuclideanPoint{NewEuclideanPoint(0.0), NewEuclideanPoint(0.0, 0.0)})
 	})
 }
 
 func BenchmarkNew(b *testing.B) {
-	points := randomPoints(rand.New(rand.NewSource(3)), 100000, 3, false)
+	points := randomPoints(rand.New(rand.NewSource(3)), 100000, 3, false, NewEuclideanPoint)
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		mustNew(b, points)
@@ -306,7 +383,7 @@ func BenchmarkNew(b *testing.B) {
 }
 
 func BenchmarkNewDuplicates(b *testing.B) {
-	points := make([]kdtree.Point, 20000)
+	points := make([]*EuclideanPoint, 20000)
 	for i := range points {
 		points[i] = NewEuclideanPoint(1.0, 1.0, 1.0)
 	}
@@ -316,12 +393,15 @@ func BenchmarkNewDuplicates(b *testing.B) {
 	}
 }
 
-func BenchmarkKNN(b *testing.B) {
-	tree := mustNew(b, randomPoints(rand.New(rand.NewSource(4)), 100000, 3, false))
-	target := NewEuclideanPoint(0.5, 0.5, 0.5)
+func benchmarkKNN[P kdtree.Point[P]](b *testing.B, newPoint func(...float64) P) {
+	tree := mustNew(b, randomPoints(rand.New(rand.NewSource(4)), 100000, 3, false, newPoint))
+	target := newPoint(0.5, 0.5, 0.5)
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		tree.KNN(target, 10)
 	}
 }
+
+func BenchmarkKNN(b *testing.B)      { benchmarkKNN(b, NewEuclideanPoint) }
+func BenchmarkKNNValue(b *testing.B) { benchmarkKNN(b, NewValuePoint) }
