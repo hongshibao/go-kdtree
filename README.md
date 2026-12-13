@@ -39,6 +39,7 @@ package main
 
 import (
 	"fmt"
+	"log"
 
 	"github.com/hongshibao/go-kdtree"
 )
@@ -89,7 +90,10 @@ func main() {
 	points = append(points, p2)
 	points = append(points, p3)
 	points = append(points, p4)
-	tree := kdtree.New(points)
+	tree, err := kdtree.New(points)
+	if err != nil {
+		log.Fatal(err)
+	}
 	targetPoint := NewEuclideanPoint(0.0, 0.0, 0.1)
 	neighbours := tree.KNN(targetPoint, 2)
 	for idx, p := range neighbours {

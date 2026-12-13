@@ -2,9 +2,20 @@ package kdtree
 
 import (
 	"container/heap"
+	"errors"
 	"fmt"
 	"math/rand"
 	"sort"
+)
+
+var (
+	// ErrZeroDimensions is returned by New when the points have no
+	// dimensions.
+	ErrZeroDimensions = errors.New("kdtree: points must have at least 1 dimension")
+	// ErrDimensionMismatch is returned by New when the points differ in
+	// dimension. KNN panics with an error wrapping it when the target's
+	// dimension differs from the tree's.
+	ErrDimensionMismatch = errors.New("kdtree: dimension mismatch")
 )
 
 // Point represents a point in an n-dimensional space with a distance
@@ -74,13 +85,17 @@ func (t *KDTree) Dim() int {
 
 // KNN returns the k points nearest to target, sorted by increasing distance.
 // It returns all points if the tree holds fewer than k, and nil if k <= 0 or
-// the tree is empty. It panics if target's dimension differs from the tree's.
+// the tree is empty.
+//
+// A target whose dimension differs from the tree's is a programming error, so
+// KNN panics with an error wrapping ErrDimensionMismatch. Callers handling
+// untrusted input can compare target.Dim() with the tree's Dim first.
 func (t *KDTree) KNN(target Point, k int) []Point {
 	if t == nil || t.root == nil || k <= 0 {
 		return nil
 	}
 	if d := target.Dim(); d != t.dim {
-		panic(fmt.Sprintf("kdtree: target has %d dimensions, tree has %d", d, t.dim))
+		panic(fmt.Errorf("%w: target has %d dimensions, tree has %d", ErrDimensionMismatch, d, t.dim))
 	}
 	if k > t.size {
 		k = t.size
@@ -122,19 +137,22 @@ func search(p *kdTreeNode, hp *kNNHeapHelper, target Point, k int) {
 	}
 }
 
-// New builds a tree from points. The points slice is not modified.
-// It panics if a point has no dimensions or the points differ in dimension.
-func New(points []Point) *KDTree {
+// New builds a tree from points. The points slice is not modified. An empty
+// points slice gives an empty tree.
+//
+// New returns an error wrapping ErrZeroDimensions if the points have no
+// dimensions, or ErrDimensionMismatch if they differ in dimension.
+func New(points []Point) (*KDTree, error) {
 	if len(points) == 0 {
-		return &KDTree{}
+		return &KDTree{}, nil
 	}
 	dim := points[0].Dim()
 	if dim <= 0 {
-		panic(fmt.Sprintf("kdtree: points must have at least 1 dimension, got %d", dim))
+		return nil, fmt.Errorf("%w, got %d", ErrZeroDimensions, dim)
 	}
 	for i, p := range points {
 		if d := p.Dim(); d != dim {
-			panic(fmt.Sprintf("kdtree: point %d has %d dimensions, point 0 has %d", i, d, dim))
+			return nil, fmt.Errorf("%w: point %d has %d dimensions, point 0 has %d", ErrDimensionMismatch, i, d, dim)
 		}
 	}
 	pts := make([]Point, len(points))
@@ -143,14 +161,18 @@ func New(points []Point) *KDTree {
 		root: createKDTree(pts, 0, dim),
 		dim:  dim,
 		size: len(pts),
-	}
+	}, nil
 }
 
-// NewKDTree is the same as New.
+// NewKDTree is like New but panics instead of returning an error.
 //
 // Deprecated: Use New instead.
 func NewKDTree(points []Point) *KDTree {
-	return New(points)
+	t, err := New(points)
+	if err != nil {
+		panic(err)
+	}
+	return t
 }
 
 func createKDTree(points []Point, depth int, dim int) *kdTreeNode {
