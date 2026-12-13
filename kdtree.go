@@ -2,8 +2,9 @@ package kdtree
 
 import (
 	"container/heap"
-
-	"github.com/hongshibao/go-algo"
+	"fmt"
+	"math/rand"
+	"sort"
 )
 
 type Point interface {
@@ -13,12 +14,16 @@ type Point interface {
 	GetValue(dim int) float64
 	// Return the distance between two points
 	Distance(p Point) float64
-	// Return the distance between the point and the plane X_{dim}=val
+	// Return the distance between the point and the plane X_{dim}=val.
+	// It must use the same units as Distance (e.g. both squared) and must
+	// never exceed the Distance to any point on the other side of the plane,
+	// otherwise KNN may return wrong results.
 	PlaneDistance(val float64, dim int) float64
 }
 
+// PointBase implements Dim and GetValue on top of a []float64. Embed it in
+// your own type and implement Distance and PlaneDistance to get a Point.
 type PointBase struct {
-	Point
 	Vec []float64
 }
 
@@ -48,123 +53,140 @@ type kdTreeNode struct {
 type KDTree struct {
 	root *kdTreeNode
 	dim  int
+	size int
 }
 
 func (t *KDTree) Dim() int {
+	if t == nil {
+		return 0
+	}
 	return t.dim
 }
 
+// KNN returns the k points nearest to target, sorted by increasing distance.
+// It returns all points if the tree holds fewer than k, and nil if k <= 0 or
+// the tree is empty. It panics if target's dimension differs from the tree's.
 func (t *KDTree) KNN(target Point, k int) []Point {
-	hp := &kNNHeapHelper{}
-	t.search(t.root, hp, target, k)
-	ret := make([]Point, 0, hp.Len())
-	for hp.Len() > 0 {
-		item := heap.Pop(hp).(*kNNHeapNode)
-		ret = append(ret, item.point)
+	if t == nil || t.root == nil || k <= 0 {
+		return nil
 	}
-	for i := len(ret)/2 - 1; i >= 0; i-- {
-		opp := len(ret) - 1 - i
-		ret[i], ret[opp] = ret[opp], ret[i]
+	if d := target.Dim(); d != t.dim {
+		panic(fmt.Sprintf("kdtree: target has %d dimensions, tree has %d", d, t.dim))
+	}
+	if k > t.size {
+		k = t.size
+	}
+	hp := make(kNNHeapHelper, 0, k)
+	search(t.root, &hp, target, k)
+	sort.Slice(hp, func(i, j int) bool { return hp[i].distance < hp[j].distance })
+	ret := make([]Point, len(hp))
+	for i := range hp {
+		ret[i] = hp[i].point
 	}
 	return ret
 }
 
-func (t *KDTree) search(p *kdTreeNode,
-	hp *kNNHeapHelper, target Point, k int) {
-	stk := make([]*kdTreeNode, 0)
-	for p != nil {
-		stk = append(stk, p)
-		if target.GetValue(p.axis) < p.splittingPoint.GetValue(p.axis) {
-			p = p.leftChild
-		} else {
-			p = p.rightChild
-		}
+// search visits the subtree rooted at p, nearer side first, keeping the k
+// closest points seen so far in hp (a max-heap on distance).
+func search(p *kdTreeNode, hp *kNNHeapHelper, target Point, k int) {
+	if p == nil {
+		return
 	}
-	for i := len(stk) - 1; i >= 0; i-- {
-		cur := stk[i]
-		dist := target.Distance(cur.splittingPoint)
-		if hp.Len() < k || (*hp)[0].distance >= dist {
-			heap.Push(hp, &kNNHeapNode{
-				point:    cur.splittingPoint,
-				distance: dist,
-			})
-			if hp.Len() > k {
-				heap.Pop(hp)
-			}
-		}
-		if hp.Len() < k || target.PlaneDistance(
-			cur.splittingPoint.GetValue(cur.axis), cur.axis) <=
-			(*hp)[0].distance {
-			if target.GetValue(cur.axis) < cur.splittingPoint.GetValue(cur.axis) {
-				t.search(cur.rightChild, hp, target, k)
-			} else {
-				t.search(cur.leftChild, hp, target, k)
-			}
-		}
+	split := p.splittingPoint.GetValue(p.axis)
+	near, far := p.leftChild, p.rightChild
+	if target.GetValue(p.axis) >= split {
+		near, far = far, near
+	}
+	search(near, hp, target, k)
+	dist := target.Distance(p.splittingPoint)
+	if len(*hp) < k {
+		*hp = append(*hp, kNNHeapNode{point: p.splittingPoint, distance: dist})
+		heap.Fix(hp, len(*hp)-1)
+	} else if dist < (*hp)[0].distance {
+		(*hp)[0] = kNNHeapNode{point: p.splittingPoint, distance: dist}
+		heap.Fix(hp, 0)
+	}
+	// Points on the far side are at least PlaneDistance away, so they can
+	// only enter the heap if that is less than the current k-th distance.
+	if len(*hp) < k || target.PlaneDistance(split, p.axis) < (*hp)[0].distance {
+		search(far, hp, target, k)
 	}
 }
 
+// NewKDTree builds a tree from points. The points slice is not modified.
+// It panics if a point has no dimensions or the points differ in dimension.
 func NewKDTree(points []Point) *KDTree {
 	if len(points) == 0 {
-		return nil
+		return &KDTree{}
 	}
-	ret := &KDTree{
-		dim:  points[0].Dim(),
-		root: createKDTree(points, 0),
+	dim := points[0].Dim()
+	if dim <= 0 {
+		panic(fmt.Sprintf("kdtree: points must have at least 1 dimension, got %d", dim))
 	}
-	return ret
+	for i, p := range points {
+		if d := p.Dim(); d != dim {
+			panic(fmt.Sprintf("kdtree: point %d has %d dimensions, point 0 has %d", i, d, dim))
+		}
+	}
+	pts := make([]Point, len(points))
+	copy(pts, points)
+	return &KDTree{
+		root: createKDTree(pts, 0, dim),
+		dim:  dim,
+		size: len(pts),
+	}
 }
 
-func createKDTree(points []Point, depth int) *kdTreeNode {
+func createKDTree(points []Point, depth int, dim int) *kdTreeNode {
 	if len(points) == 0 {
 		return nil
 	}
-	dim := points[0].Dim()
-	ret := &kdTreeNode{
-		axis: depth % dim,
+	axis := depth % dim
+	mid := len(points) / 2
+	selectKth(points, mid, axis)
+	return &kdTreeNode{
+		axis:           axis,
+		splittingPoint: points[mid],
+		leftChild:      createKDTree(points[:mid], depth+1, dim),
+		rightChild:     createKDTree(points[mid+1:], depth+1, dim),
 	}
-	if len(points) == 1 {
-		ret.splittingPoint = points[0]
-		return ret
-	}
-	idx := selectSplittingPoint(points, ret.axis)
-	if idx == -1 {
-		return nil
-	}
-	ret.splittingPoint = points[idx]
-	ret.leftChild = createKDTree(points[0:idx], depth+1)
-	ret.rightChild = createKDTree(points[idx+1:len(points)], depth+1)
-	return ret
 }
 
-type selectionHelper struct {
-	axis   int
-	points []Point
-}
-
-func (h *selectionHelper) Len() int {
-	return len(h.points)
-}
-
-func (h *selectionHelper) Less(i, j int) bool {
-	return h.points[i].GetValue(h.axis) < h.points[j].GetValue(h.axis)
-}
-
-func (h *selectionHelper) Swap(i, j int) {
-	h.points[i], h.points[j] = h.points[j], h.points[i]
-}
-
-func selectSplittingPoint(points []Point, axis int) int {
-	helper := &selectionHelper{
-		axis:   axis,
-		points: points,
+// selectKth reorders points so that points[k] holds the value it would hold
+// if points were sorted on axis, with no larger value before it and no
+// smaller value after it. It uses a three-way partition so that values equal
+// to the pivot are settled in one pass; inputs with many duplicates would
+// otherwise take quadratic time.
+func selectKth(points []Point, k int, axis int) {
+	lo, hi := 0, len(points)-1
+	for lo < hi {
+		pivot := points[lo+rand.Intn(hi-lo+1)].GetValue(axis)
+		// Partition [lo, hi] into [lo, lt) < pivot, [lt, gt] == pivot and
+		// (gt, hi] > pivot.
+		lt, i, gt := lo, lo, hi
+		for i <= gt {
+			v := points[i].GetValue(axis)
+			switch {
+			case v < pivot:
+				points[lt], points[i] = points[i], points[lt]
+				lt++
+				i++
+			case v > pivot:
+				points[i], points[gt] = points[gt], points[i]
+				gt--
+			default:
+				i++
+			}
+		}
+		switch {
+		case k < lt:
+			hi = lt - 1
+		case k > gt:
+			lo = gt + 1
+		default:
+			return
+		}
 	}
-	mid := len(points)/2 + 1
-	err := algo.QuickSelect(helper, mid)
-	if err != nil {
-		return -1
-	}
-	return mid - 1
 }
 
 type kNNHeapNode struct {
@@ -172,7 +194,7 @@ type kNNHeapNode struct {
 	distance float64
 }
 
-type kNNHeapHelper []*kNNHeapNode
+type kNNHeapHelper []kNNHeapNode
 
 func (h kNNHeapHelper) Len() int {
 	return len(h)
@@ -187,8 +209,7 @@ func (h kNNHeapHelper) Swap(i, j int) {
 }
 
 func (h *kNNHeapHelper) Push(x interface{}) {
-	item := x.(*kNNHeapNode)
-	*h = append(*h, item)
+	*h = append(*h, x.(kNNHeapNode))
 }
 
 func (h *kNNHeapHelper) Pop() interface{} {

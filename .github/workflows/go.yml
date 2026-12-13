@@ -8,36 +8,43 @@ on:
 
 jobs:
 
-  build:
-    name: Build and Unit Test
+  test:
+    name: Test (Go ${{ matrix.go-version }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # 1.26 is the minimum version in go.mod; stable is the latest release.
+        go-version: [ '1.26', 'stable' ]
+    env:
+      # Use the Go version from the matrix, never a toolchain download.
+      GOTOOLCHAIN: local
     steps:
 
-    - name: Set up Go 1.x
-      uses: actions/setup-go@v2
+    - name: Check out code
+      uses: actions/checkout@v7
+
+    - name: Set up Go
+      uses: actions/setup-go@v7
       with:
-        go-version: ^1.15
-
-    - name: Check out code into the Go module directory
-      uses: actions/checkout@v2
-
-    - name: Get dependencies
-      run: |
-        go get -v -t -d ./...
-        if [ -f Gopkg.toml ]; then
-            curl https://raw.githubusercontent.com/golang/dep/master/install.sh | sh
-            dep ensure
-        fi
+        go-version: ${{ matrix.go-version }}
+        # The module has no dependencies, so there is nothing to cache.
+        cache: false
 
     - name: Build
       run: go build -v ./...
 
     - name: Run unit test
-      run: |
-        go test -coverprofile c.out -race -v ./...
-        sed -i 's/github\.com\/hongshibao\/go\-kdtree\///g' c.out
+      run: go test -race -cover -v ./...
 
-    - name: Report coverage
-      uses: paambaati/codeclimate-action@v2.7.5
-      env:
-        CC_TEST_REPORTER_ID: ${{ secrets.CC_TEST_REPORTER_ID }}
+  # Branch protection requires a check named "Build and Unit Test", so this
+  # job reports the combined result of the matrix under that name.
+  build:
+    name: Build and Unit Test
+    needs: test
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+
+    - name: Check matrix result
+      run: test "${{ needs.test.result }}" = "success"
