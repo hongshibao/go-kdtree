@@ -2,6 +2,7 @@ package kdtree_test
 
 import (
 	"errors"
+	"math"
 	"math/rand"
 	"sort"
 	"testing"
@@ -236,6 +237,137 @@ func TestKNNMatchesBruteForce(t *testing.T) {
 	t.Run("value", func(t *testing.T) { checkMatchesBruteForce(t, NewValuePoint) })
 }
 
+func checkWithinMatchesBruteForce[P kdtree.Point[P]](t *testing.T, newPoint func(...float64) P) {
+	r := rand.New(rand.NewSource(5))
+	for iter := 0; iter < 300; iter++ {
+		dim := 1 + r.Intn(4)
+		n := 1 + r.Intn(200)
+		grid := iter%2 == 0
+		points := randomPoints(r, n, dim, grid, newPoint)
+		tree := mustNew(t, points)
+		for q := 0; q < 20; q++ {
+			target := randomPoints(r, 1, dim, grid, newPoint)[0]
+			all := bruteForceDistances(points, target, n)
+			// Mostly use some point's distance as the radius, so points
+			// exactly on the boundary are tested; sometimes 0, or beyond
+			// every point.
+			var radius float64
+			switch q % 4 {
+			case 0:
+				radius = 0
+			case 1:
+				radius = all[n-1] + 1
+			default:
+				radius = all[r.Intn(n)]
+			}
+			var want []float64
+			for _, d := range all {
+				if d <= radius {
+					want = append(want, d)
+				}
+			}
+			got := tree.Within(target, radius)
+			if len(got) != len(want) {
+				t.Fatalf("dim=%d n=%d r=%v: got %d points, want %d", dim, n, radius, len(got), len(want))
+			}
+			for i := range got {
+				if d := target.Distance(got[i]); d != want[i] {
+					t.Fatalf("dim=%d n=%d r=%v: result %d has distance %v, want %v", dim, n, radius, i, d, want[i])
+				}
+			}
+		}
+	}
+}
+
+func TestWithinMatchesBruteForce(t *testing.T) {
+	t.Run("pointer", func(t *testing.T) { checkWithinMatchesBruteForce(t, NewEuclideanPoint) })
+	t.Run("value", func(t *testing.T) { checkWithinMatchesBruteForce(t, NewValuePoint) })
+}
+
+func inside(vals, lo, hi []float64) bool {
+	for i, v := range vals {
+		if v < lo[i] || v > hi[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func TestInBoxMatchesBruteForce(t *testing.T) {
+	r := rand.New(rand.NewSource(6))
+	for iter := 0; iter < 300; iter++ {
+		dim := 1 + r.Intn(4)
+		n := 1 + r.Intn(200)
+		grid := iter%2 == 0
+		points := randomPoints(r, n, dim, grid, NewEuclideanPoint)
+		tree := mustNew(t, points)
+		for q := 0; q < 20; q++ {
+			// Corners are drawn like the points, so with grid data many
+			// points lie exactly on the box's faces.
+			a := randomPoints(r, 1, dim, grid, NewEuclideanPoint)[0].Vec
+			b := randomPoints(r, 1, dim, grid, NewEuclideanPoint)[0].Vec
+			lo, hi := make([]float64, dim), make([]float64, dim)
+			for i := range lo {
+				lo[i], hi[i] = min(a[i], b[i]), max(a[i], b[i])
+			}
+			want := make(map[*EuclideanPoint]bool)
+			for _, p := range points {
+				if inside(p.Vec, lo, hi) {
+					want[p] = true
+				}
+			}
+			got := tree.InBox(lo, hi)
+			if len(got) != len(want) {
+				t.Fatalf("dim=%d n=%d box=%v-%v: got %d points, want %d", dim, n, lo, hi, len(got), len(want))
+			}
+			for _, p := range got {
+				if !want[p] {
+					t.Fatalf("dim=%d n=%d box=%v-%v: unexpected or repeated point %v", dim, n, lo, hi, p.Vec)
+				}
+				delete(want, p)
+			}
+		}
+	}
+}
+
+func TestWithinInBoxAndLenEdgeCases(t *testing.T) {
+	p1, p2, p3 := NewEuclideanPoint(0.0, 0.0), NewEuclideanPoint(1.0, 1.0), NewEuclideanPoint(2.0, 0.0)
+	tree := mustNew(t, []*EuclideanPoint{p3, p2, p1})
+	target := NewEuclideanPoint(0.0, 0.0)
+	if tree.Len() != 3 {
+		t.Errorf("expected Len 3, actual: %v", tree.Len())
+	}
+	// Boundaries are inclusive: p2 is at squared distance exactly 2, and on
+	// the box's corner.
+	checkKNNResult(t, tree.Within(target, 2.0), p1, p2)
+	if got := tree.InBox([]float64{0.0, 0.0}, []float64{1.0, 1.0}); len(got) != 2 {
+		t.Errorf("InBox with points on its faces: expected 2 points, actual: %v", len(got))
+	}
+	for name, got := range map[string][]*EuclideanPoint{
+		"Within with negative radius": tree.Within(target, -1.0),
+		"Within with NaN radius":      tree.Within(target, math.NaN()),
+		"InBox with lo > hi":          tree.InBox([]float64{1.0, 1.0}, []float64{0.0, 0.0}),
+		"InBox with a NaN bound":      tree.InBox([]float64{math.NaN(), 0.0}, []float64{2.0, 2.0}),
+		"InBox away from all points":  tree.InBox([]float64{5.0, 5.0}, []float64{6.0, 6.0}),
+	} {
+		if got != nil {
+			t.Errorf("%s: expected nil, actual: %v", name, got)
+		}
+	}
+
+	for name, empty := range map[string]*kdtree.KDTree[*EuclideanPoint]{"empty": mustNew[*EuclideanPoint](t, nil), "nil": nil} {
+		if empty.Len() != 0 {
+			t.Errorf("%s tree: expected Len 0, actual: %v", name, empty.Len())
+		}
+		if got := empty.Within(target, 1.0); got != nil {
+			t.Errorf("%s tree: Within expected nil, actual: %v", name, got)
+		}
+		if got := empty.InBox([]float64{0.0, 0.0}, []float64{1.0, 1.0}); got != nil {
+			t.Errorf("%s tree: InBox expected nil, actual: %v", name, got)
+		}
+	}
+}
+
 // AnyPoint lets one tree hold points of different types.
 type AnyPoint interface {
 	kdtree.Point[AnyPoint]
@@ -349,6 +481,15 @@ func TestDimensionChecks(t *testing.T) {
 	expectPanicWith(t, "target with wrong dimension", kdtree.ErrDimensionMismatch, func() {
 		tree.KNN(NewEuclideanPoint(0.0, 0.0), 1)
 	})
+	expectPanicWith(t, "Within with wrong-dimension target", kdtree.ErrDimensionMismatch, func() {
+		tree.Within(NewEuclideanPoint(0.0, 0.0), 1.0)
+	})
+	expectPanicWith(t, "InBox with short lo", kdtree.ErrDimensionMismatch, func() {
+		tree.InBox([]float64{0.0, 0.0}, []float64{1.0, 1.0, 1.0})
+	})
+	expectPanicWith(t, "InBox with short hi", kdtree.ErrDimensionMismatch, func() {
+		tree.InBox([]float64{0.0, 0.0, 0.0}, []float64{1.0, 1.0})
+	})
 }
 
 func TestManyDuplicates(t *testing.T) {
@@ -405,3 +546,26 @@ func benchmarkKNN[P kdtree.Point[P]](b *testing.B, newPoint func(...float64) P) 
 
 func BenchmarkKNN(b *testing.B)      { benchmarkKNN(b, NewEuclideanPoint) }
 func BenchmarkKNNValue(b *testing.B) { benchmarkKNN(b, NewValuePoint) }
+
+func BenchmarkWithin(b *testing.B) {
+	tree := mustNew(b, randomPoints(rand.New(rand.NewSource(4)), 100000, 3, false, NewEuclideanPoint))
+	target := NewEuclideanPoint(0.5, 0.5, 0.5)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		// A sphere of radius 0.03 holds 10 of the points. The distance is
+		// squared, so the radius is too.
+		tree.Within(target, 0.03*0.03)
+	}
+}
+
+func BenchmarkInBox(b *testing.B) {
+	tree := mustNew(b, randomPoints(rand.New(rand.NewSource(4)), 100000, 3, false, NewEuclideanPoint))
+	// A cube of side 0.05 holds 8 of the points.
+	lo, hi := []float64{0.475, 0.475, 0.475}, []float64{0.525, 0.525, 0.525}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		tree.InBox(lo, hi)
+	}
+}
