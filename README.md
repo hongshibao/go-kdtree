@@ -103,6 +103,24 @@ type AnyPoint interface {
 }
 ```
 
+## More queries
+
+Besides ```KNN```, a tree can find all points within a distance of a target, all points inside an axis-aligned box, and report how many points it holds:
+```go
+func moreQueries(tree *kdtree.KDTree[EuclideanPoint], target EuclideanPoint) {
+	// Points within distance 0.5 of target, nearest first. The radius is in
+	// the same units as Distance, so it is squared for this EuclideanPoint.
+	nearby := tree.Within(target, 0.5*0.5)
+
+	// Points p with 0 <= p.Vec[i] <= 0.5 in every dimension, in no
+	// particular order.
+	inBox := tree.InBox([]float64{0, 0, 0}, []float64{0.5, 0.5, 0.5})
+
+	fmt.Println(len(nearby), len(inBox), tree.Len())
+}
+```
+Both boundaries are inclusive: a point exactly at the radius, or on a face of the box, is returned.
+
 ## Upgrading from v0.1.0
 
 v0.2.0 makes the tree generic over your point type:

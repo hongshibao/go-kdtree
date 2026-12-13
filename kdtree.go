@@ -13,8 +13,8 @@ var (
 	// dimensions.
 	ErrZeroDimensions = errors.New("kdtree: points must have at least 1 dimension")
 	// ErrDimensionMismatch is returned by New when the points differ in
-	// dimension. KNN panics with an error wrapping it when the target's
-	// dimension differs from the tree's.
+	// dimension. KNN, Within and InBox panic with an error wrapping it when
+	// their query's dimension differs from the tree's.
 	ErrDimensionMismatch = errors.New("kdtree: dimension mismatch")
 )
 
@@ -90,6 +90,36 @@ func (t *KDTree[P]) Dim() int {
 	return t.dim
 }
 
+// Len returns the number of points in the tree.
+func (t *KDTree[P]) Len() int {
+	if t == nil {
+		return 0
+	}
+	return t.size
+}
+
+// checkDim panics with an error wrapping ErrDimensionMismatch if a query's
+// dimension d differs from the tree's. what names the query argument.
+func (t *KDTree[P]) checkDim(what string, d int) {
+	if d != t.dim {
+		panic(fmt.Errorf("%w: %s has %d dimensions, tree has %d", ErrDimensionMismatch, what, d, t.dim))
+	}
+}
+
+// sortedPoints returns the points of nodes in order of increasing distance,
+// or nil if there are none.
+func sortedPoints[P any](nodes []kNNHeapNode[P]) []P {
+	if len(nodes) == 0 {
+		return nil
+	}
+	slices.SortFunc(nodes, func(a, b kNNHeapNode[P]) int { return cmp.Compare(a.distance, b.distance) })
+	ret := make([]P, len(nodes))
+	for i := range nodes {
+		ret[i] = nodes[i].point
+	}
+	return ret
+}
+
 // KNN returns the k points nearest to target, sorted by increasing distance.
 // It returns all points if the tree holds fewer than k, and nil if k <= 0 or
 // the tree is empty.
@@ -101,18 +131,11 @@ func (t *KDTree[P]) KNN(target P, k int) []P {
 	if t == nil || t.root == nil || k <= 0 {
 		return nil
 	}
-	if d := target.Dim(); d != t.dim {
-		panic(fmt.Errorf("%w: target has %d dimensions, tree has %d", ErrDimensionMismatch, d, t.dim))
-	}
+	t.checkDim("target", target.Dim())
 	k = min(k, t.size)
 	h := make(kNNHeap[P], 0, k)
 	search(t.root, &h, target, k)
-	slices.SortFunc(h, func(a, b kNNHeapNode[P]) int { return cmp.Compare(a.distance, b.distance) })
-	ret := make([]P, len(h))
-	for i := range h {
-		ret[i] = h[i].point
-	}
-	return ret
+	return sortedPoints(h)
 }
 
 // search visits the subtree rooted at p, nearer side first, keeping the k
@@ -139,6 +162,89 @@ func search[P Point[P]](p *kdTreeNode[P], h *kNNHeap[P], target P, k int) {
 	// only enter the heap if that is less than the current k-th distance.
 	if len(*h) < k || target.PlaneDistance(split, p.axis) < (*h)[0].distance {
 		search(far, h, target, k)
+	}
+}
+
+// Within returns the points whose Distance from target is at most r, sorted by
+// increasing distance, or nil if there are none.
+//
+// r is in the same units as Distance: if Distance returns the squared
+// Euclidean distance, pass the square of the radius.
+//
+// Like KNN, Within panics with an error wrapping ErrDimensionMismatch if
+// target's dimension differs from the tree's.
+func (t *KDTree[P]) Within(target P, r float64) []P {
+	if t == nil || t.root == nil {
+		return nil
+	}
+	t.checkDim("target", target.Dim())
+	var found []kNNHeapNode[P]
+	within(t.root, target, r, &found)
+	return sortedPoints(found)
+}
+
+// within appends to found the points in the subtree rooted at p whose
+// distance from target is at most r.
+func within[P Point[P]](p *kdTreeNode[P], target P, r float64, found *[]kNNHeapNode[P]) {
+	if p == nil {
+		return
+	}
+	split := p.splittingPoint.GetValue(p.axis)
+	near, far := p.leftChild, p.rightChild
+	if target.GetValue(p.axis) >= split {
+		near, far = far, near
+	}
+	within(near, target, r, found)
+	if dist := target.Distance(p.splittingPoint); dist <= r {
+		*found = append(*found, kNNHeapNode[P]{point: p.splittingPoint, distance: dist})
+	}
+	// Points on the far side are at least PlaneDistance away.
+	if target.PlaneDistance(split, p.axis) <= r {
+		within(far, target, r, found)
+	}
+}
+
+// InBox returns the points p with lo[i] <= p.GetValue(i) <= hi[i] in every
+// dimension i, in no particular order, or nil if there are none.
+//
+// InBox panics with an error wrapping ErrDimensionMismatch if lo or hi has a
+// different length from the tree's dimension.
+func (t *KDTree[P]) InBox(lo, hi []float64) []P {
+	if t == nil || t.root == nil {
+		return nil
+	}
+	t.checkDim("lo", len(lo))
+	t.checkDim("hi", len(hi))
+	var found []P
+	inBox(t.root, lo, hi, &found)
+	return found
+}
+
+// inBox appends to found the points in the subtree rooted at p that lie in
+// the box [lo, hi]. A subtree holds values no greater than its node's split
+// value on the left and no smaller on the right, so a side is skipped when the
+// box lies wholly beyond the split value. The comparisons are written so that
+// a NaN bound matches nothing.
+func inBox[P Point[P]](p *kdTreeNode[P], lo, hi []float64, found *[]P) {
+	if p == nil {
+		return
+	}
+	split := p.splittingPoint.GetValue(p.axis)
+	if lo[p.axis] <= split {
+		inBox(p.leftChild, lo, hi, found)
+	}
+	inside := true
+	for i := range lo {
+		if v := p.splittingPoint.GetValue(i); !(lo[i] <= v && v <= hi[i]) {
+			inside = false
+			break
+		}
+	}
+	if inside {
+		*found = append(*found, p.splittingPoint)
+	}
+	if hi[p.axis] >= split {
+		inBox(p.rightChild, lo, hi, found)
 	}
 }
 
