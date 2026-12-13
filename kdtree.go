@@ -1,11 +1,11 @@
 package kdtree
 
 import (
-	"container/heap"
+	"cmp"
 	"errors"
 	"fmt"
 	"math/rand"
-	"sort"
+	"slices"
 )
 
 var (
@@ -18,15 +18,22 @@ var (
 	ErrDimensionMismatch = errors.New("kdtree: dimension mismatch")
 )
 
-// Point represents a point in an n-dimensional space with a distance
-// definition.
-type Point interface {
+// Point is the constraint on the point types a KDTree holds: a point in an
+// n-dimensional space with a distance definition. P is the point type itself,
+// so a type T satisfies it when its Distance method takes another T, for
+// example:
+//
+//	func (p *MyPoint) Distance(other *MyPoint) float64
+//
+// One tree holds one point type. To mix types in one tree, use an interface
+// type as P, such as type AnyPoint interface{ Point[AnyPoint] }.
+type Point[P any] interface {
 	// Return the total number of dimensions
 	Dim() int
 	// Return the value X_{dim}, dim is started from 0
 	GetValue(dim int) float64
 	// Return the distance between two points
-	Distance(p Point) float64
+	Distance(other P) float64
 	// Return the distance between the point and the plane X_{dim}=val.
 	// It must use the same units as Distance (e.g. both squared) and must
 	// never exceed the Distance to any point on the other side of the plane,
@@ -59,24 +66,24 @@ func NewPointBase(vals []float64) PointBase {
 	return ret
 }
 
-type kdTreeNode struct {
+type kdTreeNode[P any] struct {
 	axis           int
-	splittingPoint Point
-	leftChild      *kdTreeNode
-	rightChild     *kdTreeNode
+	splittingPoint P
+	leftChild      *kdTreeNode[P]
+	rightChild     *kdTreeNode[P]
 }
 
 // KDTree is a KD tree that answers k-nearest-neighbour queries over a fixed
-// set of points. Create one with New.
-type KDTree struct {
-	root *kdTreeNode
+// set of points of type P. Create one with New.
+type KDTree[P Point[P]] struct {
+	root *kdTreeNode[P]
 	dim  int
 	size int
 }
 
 // Dim returns the number of dimensions of the tree's points, or 0 if the tree
 // is empty.
-func (t *KDTree) Dim() int {
+func (t *KDTree[P]) Dim() int {
 	if t == nil {
 		return 0
 	}
@@ -90,29 +97,27 @@ func (t *KDTree) Dim() int {
 // A target whose dimension differs from the tree's is a programming error, so
 // KNN panics with an error wrapping ErrDimensionMismatch. Callers handling
 // untrusted input can compare target.Dim() with the tree's Dim first.
-func (t *KDTree) KNN(target Point, k int) []Point {
+func (t *KDTree[P]) KNN(target P, k int) []P {
 	if t == nil || t.root == nil || k <= 0 {
 		return nil
 	}
 	if d := target.Dim(); d != t.dim {
 		panic(fmt.Errorf("%w: target has %d dimensions, tree has %d", ErrDimensionMismatch, d, t.dim))
 	}
-	if k > t.size {
-		k = t.size
-	}
-	hp := make(kNNHeapHelper, 0, k)
-	search(t.root, &hp, target, k)
-	sort.Slice(hp, func(i, j int) bool { return hp[i].distance < hp[j].distance })
-	ret := make([]Point, len(hp))
-	for i := range hp {
-		ret[i] = hp[i].point
+	k = min(k, t.size)
+	h := make(kNNHeap[P], 0, k)
+	search(t.root, &h, target, k)
+	slices.SortFunc(h, func(a, b kNNHeapNode[P]) int { return cmp.Compare(a.distance, b.distance) })
+	ret := make([]P, len(h))
+	for i := range h {
+		ret[i] = h[i].point
 	}
 	return ret
 }
 
 // search visits the subtree rooted at p, nearer side first, keeping the k
-// closest points seen so far in hp (a max-heap on distance).
-func search(p *kdTreeNode, hp *kNNHeapHelper, target Point, k int) {
+// closest points seen so far in h (a max-heap on distance).
+func search[P Point[P]](p *kdTreeNode[P], h *kNNHeap[P], target P, k int) {
 	if p == nil {
 		return
 	}
@@ -121,19 +126,19 @@ func search(p *kdTreeNode, hp *kNNHeapHelper, target Point, k int) {
 	if target.GetValue(p.axis) >= split {
 		near, far = far, near
 	}
-	search(near, hp, target, k)
+	search(near, h, target, k)
 	dist := target.Distance(p.splittingPoint)
-	if len(*hp) < k {
-		*hp = append(*hp, kNNHeapNode{point: p.splittingPoint, distance: dist})
-		heap.Fix(hp, len(*hp)-1)
-	} else if dist < (*hp)[0].distance {
-		(*hp)[0] = kNNHeapNode{point: p.splittingPoint, distance: dist}
-		heap.Fix(hp, 0)
+	if len(*h) < k {
+		*h = append(*h, kNNHeapNode[P]{point: p.splittingPoint, distance: dist})
+		h.up(len(*h) - 1)
+	} else if dist < (*h)[0].distance {
+		(*h)[0] = kNNHeapNode[P]{point: p.splittingPoint, distance: dist}
+		h.down(0)
 	}
 	// Points on the far side are at least PlaneDistance away, so they can
 	// only enter the heap if that is less than the current k-th distance.
-	if len(*hp) < k || target.PlaneDistance(split, p.axis) < (*hp)[0].distance {
-		search(far, hp, target, k)
+	if len(*h) < k || target.PlaneDistance(split, p.axis) < (*h)[0].distance {
+		search(far, h, target, k)
 	}
 }
 
@@ -142,9 +147,9 @@ func search(p *kdTreeNode, hp *kNNHeapHelper, target Point, k int) {
 //
 // New returns an error wrapping ErrZeroDimensions if the points have no
 // dimensions, or ErrDimensionMismatch if they differ in dimension.
-func New(points []Point) (*KDTree, error) {
+func New[P Point[P]](points []P) (*KDTree[P], error) {
 	if len(points) == 0 {
-		return &KDTree{}, nil
+		return &KDTree[P]{}, nil
 	}
 	dim := points[0].Dim()
 	if dim <= 0 {
@@ -155,9 +160,8 @@ func New(points []Point) (*KDTree, error) {
 			return nil, fmt.Errorf("%w: point %d has %d dimensions, point 0 has %d", ErrDimensionMismatch, i, d, dim)
 		}
 	}
-	pts := make([]Point, len(points))
-	copy(pts, points)
-	return &KDTree{
+	pts := slices.Clone(points)
+	return &KDTree[P]{
 		root: createKDTree(pts, 0, dim),
 		dim:  dim,
 		size: len(pts),
@@ -167,7 +171,7 @@ func New(points []Point) (*KDTree, error) {
 // NewKDTree is like New but panics instead of returning an error.
 //
 // Deprecated: Use New instead.
-func NewKDTree(points []Point) *KDTree {
+func NewKDTree[P Point[P]](points []P) *KDTree[P] {
 	t, err := New(points)
 	if err != nil {
 		panic(err)
@@ -175,14 +179,14 @@ func NewKDTree(points []Point) *KDTree {
 	return t
 }
 
-func createKDTree(points []Point, depth int, dim int) *kdTreeNode {
+func createKDTree[P Point[P]](points []P, depth int, dim int) *kdTreeNode[P] {
 	if len(points) == 0 {
 		return nil
 	}
 	axis := depth % dim
 	mid := len(points) / 2
 	selectKth(points, mid, axis)
-	return &kdTreeNode{
+	return &kdTreeNode[P]{
 		axis:           axis,
 		splittingPoint: points[mid],
 		leftChild:      createKDTree(points[:mid], depth+1, dim),
@@ -195,7 +199,7 @@ func createKDTree(points []Point, depth int, dim int) *kdTreeNode {
 // smaller value after it. It uses a three-way partition so that values equal
 // to the pivot are settled in one pass; inputs with many duplicates would
 // otherwise take quadratic time.
-func selectKth(points []Point, k int, axis int) {
+func selectKth[P Point[P]](points []P, k int, axis int) {
 	lo, hi := 0, len(points)-1
 	for lo < hi {
 		pivot := points[lo+rand.Intn(hi-lo+1)].GetValue(axis)
@@ -227,33 +231,41 @@ func selectKth(points []Point, k int, axis int) {
 	}
 }
 
-type kNNHeapNode struct {
-	point    Point
+type kNNHeapNode[P any] struct {
+	point    P
 	distance float64
 }
 
-type kNNHeapHelper []kNNHeapNode
+// kNNHeap is a max-heap on distance. It is hand-written rather than built on
+// container/heap, which would box every node in an interface.
+type kNNHeap[P any] []kNNHeapNode[P]
 
-func (h kNNHeapHelper) Len() int {
-	return len(h)
+// up moves node i towards the root until its parent is no closer.
+func (h kNNHeap[P]) up(i int) {
+	for i > 0 {
+		parent := (i - 1) / 2
+		if h[parent].distance >= h[i].distance {
+			return
+		}
+		h[parent], h[i] = h[i], h[parent]
+		i = parent
+	}
 }
 
-func (h kNNHeapHelper) Less(i, j int) bool {
-	return h[i].distance > h[j].distance
-}
-
-func (h kNNHeapHelper) Swap(i, j int) {
-	h[i], h[j] = h[j], h[i]
-}
-
-func (h *kNNHeapHelper) Push(x interface{}) {
-	*h = append(*h, x.(kNNHeapNode))
-}
-
-func (h *kNNHeapHelper) Pop() interface{} {
-	old := *h
-	n := len(old)
-	item := old[n-1]
-	*h = old[0 : n-1]
-	return item
+// down moves node i away from the root until neither child is farther.
+func (h kNNHeap[P]) down(i int) {
+	for {
+		largest := i
+		if l := 2*i + 1; l < len(h) && h[l].distance > h[largest].distance {
+			largest = l
+		}
+		if r := 2*i + 2; r < len(h) && h[r].distance > h[largest].distance {
+			largest = r
+		}
+		if largest == i {
+			return
+		}
+		h[i], h[largest] = h[largest], h[i]
+		i = largest
+	}
 }
