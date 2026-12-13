@@ -1,6 +1,7 @@
 package kdtree_test
 
 import (
+	"errors"
 	"math/rand"
 	"sort"
 	"testing"
@@ -55,6 +56,17 @@ func checkKNNResult(t *testing.T, ans []kdtree.Point, points ...kdtree.Point) {
 	}
 }
 
+// mustNew builds a tree and fails the test or benchmark if New returns an
+// error.
+func mustNew(tb testing.TB, points []kdtree.Point) *kdtree.KDTree {
+	tb.Helper()
+	tree, err := kdtree.New(points)
+	if err != nil {
+		tb.Fatal(err)
+	}
+	return tree
+}
+
 func TestKNN(t *testing.T) {
 	// case 1
 	{
@@ -67,7 +79,7 @@ func TestKNN(t *testing.T) {
 		points = append(points, p2)
 		points = append(points, p3)
 		points = append(points, p4)
-		tree := kdtree.New(points)
+		tree := mustNew(t, points)
 		ans := tree.KNN(NewEuclideanPoint(0.0, 0.0, 0.1), 2)
 		checkKNNResult(t, ans, p1, p2)
 	}
@@ -88,7 +100,7 @@ func TestKNN(t *testing.T) {
 		points = append(points, p5)
 		points = append(points, p6)
 		points = append(points, p7)
-		tree := kdtree.New(points)
+		tree := mustNew(t, points)
 		ans := tree.KNN(NewEuclideanPoint(0.0, 0.0, 0.0), 3)
 		checkKNNResult(t, ans, p1, p5, p6)
 		ans = tree.KNN(NewEuclideanPoint(0.0, 0.0, 0.0), 4)
@@ -112,7 +124,7 @@ func TestKNN(t *testing.T) {
 			NewEuclideanPoint(1.0, 1.0, 1.0),
 			NewEuclideanPoint(0.1, 0.1, 0.1),
 		}
-		tree := kdtree.New(points)
+		tree := mustNew(t, points)
 		ans := tree.KNN(NewEuclideanPoint(0.0, 0.0, 0.0), 7)
 		if len(ans) != 7 {
 			t.Errorf("expected 7 points, actual: %v", len(ans))
@@ -125,7 +137,7 @@ func TestKNN(t *testing.T) {
 			NewEuclideanPoint(0.0, 0.0, 0.0),
 			NewEuclideanPoint(0.0, 0.0, 0.0),
 		}
-		tree := kdtree.New(points)
+		tree := mustNew(t, points)
 		ans := tree.KNN(NewEuclideanPoint(0.0, 0.0, 0.0), 3)
 		if len(ans) != 3 {
 			t.Errorf("expected 3 points, actual: %v", len(ans))
@@ -169,7 +181,7 @@ func TestKNNMatchesBruteForce(t *testing.T) {
 		n := 1 + r.Intn(200)
 		grid := iter%2 == 0
 		points := randomPoints(r, n, dim, grid)
-		tree := kdtree.New(points)
+		tree := mustNew(t, points)
 		for q := 0; q < 20; q++ {
 			target := randomPoints(r, 1, dim, grid)[0]
 			k := 1 + r.Intn(n+3)
@@ -189,7 +201,7 @@ func TestKNNMatchesBruteForce(t *testing.T) {
 
 func TestKNNEdgeCases(t *testing.T) {
 	target := NewEuclideanPoint(0.0, 0.0)
-	tree := kdtree.New([]kdtree.Point{NewEuclideanPoint(0.0, 0.0), NewEuclideanPoint(1.0, 1.0)})
+	tree := mustNew(t, []kdtree.Point{NewEuclideanPoint(0.0, 0.0), NewEuclideanPoint(1.0, 1.0)})
 	for _, k := range []int{0, -1} {
 		if ans := tree.KNN(target, k); ans != nil {
 			t.Errorf("KNN with k=%d: expected nil, actual: %v", k, ans)
@@ -199,7 +211,7 @@ func TestKNNEdgeCases(t *testing.T) {
 		t.Errorf("KNN with k > size: expected 2 points, actual: %v", len(ans))
 	}
 
-	for name, empty := range map[string]*kdtree.KDTree{"empty": kdtree.New(nil), "nil": nil} {
+	for name, empty := range map[string]*kdtree.KDTree{"empty": mustNew(t, nil), "nil": nil} {
 		if empty.Dim() != 0 {
 			t.Errorf("%s tree: expected Dim 0, actual: %v", name, empty.Dim())
 		}
@@ -207,8 +219,8 @@ func TestKNNEdgeCases(t *testing.T) {
 			t.Errorf("%s tree: expected nil, actual: %v", name, ans)
 		}
 	}
-	if kdtree.New([]kdtree.Point{}) == nil {
-		t.Error("New with no points returned nil")
+	if tree, err := kdtree.New([]kdtree.Point{}); tree == nil || err != nil {
+		t.Errorf("New with no points: got %v, %v; want an empty tree and no error", tree, err)
 	}
 }
 
@@ -218,7 +230,7 @@ func TestNewDoesNotModifyInput(t *testing.T) {
 		NewEuclideanPoint(2.0), NewEuclideanPoint(1.0),
 	}
 	orig := append([]kdtree.Point(nil), points...)
-	kdtree.New(points)
+	mustNew(t, points)
 	for i := range points {
 		if points[i] != orig[i] {
 			t.Fatalf("input slice was reordered at index %d", i)
@@ -226,25 +238,37 @@ func TestNewDoesNotModifyInput(t *testing.T) {
 	}
 }
 
-func expectPanic(t *testing.T, name string, f func()) {
+// expectPanicWith runs f and checks that it panics with an error wrapping
+// want.
+func expectPanicWith(t *testing.T, name string, want error, f func()) {
 	t.Helper()
-	defer func() {
-		if recover() == nil {
-			t.Errorf("%s: expected a panic", name)
-		}
+	r := func() (r interface{}) {
+		defer func() { r = recover() }()
+		f()
+		return nil
 	}()
-	f()
+	if err, ok := r.(error); !ok || !errors.Is(err, want) {
+		t.Errorf("%s: got panic value %v; want an error wrapping %v", name, r, want)
+	}
 }
 
 func TestDimensionChecks(t *testing.T) {
-	expectPanic(t, "zero-dimension points", func() {
-		kdtree.New([]kdtree.Point{NewEuclideanPoint(), NewEuclideanPoint()})
-	})
-	expectPanic(t, "mixed-dimension points", func() {
-		kdtree.New([]kdtree.Point{NewEuclideanPoint(0.0, 0.0), NewEuclideanPoint(0.0, 0.0, 0.0)})
-	})
-	tree := kdtree.New([]kdtree.Point{NewEuclideanPoint(0.0, 0.0, 0.0), NewEuclideanPoint(1.0, 1.0, 1.0)})
-	expectPanic(t, "target with wrong dimension", func() {
+	for _, c := range []struct {
+		name   string
+		points []kdtree.Point
+		want   error
+	}{
+		{"zero-dimension points", []kdtree.Point{NewEuclideanPoint(), NewEuclideanPoint()}, kdtree.ErrZeroDimensions},
+		{"mixed-dimension points", []kdtree.Point{NewEuclideanPoint(0.0, 0.0), NewEuclideanPoint(0.0, 0.0, 0.0)}, kdtree.ErrDimensionMismatch},
+	} {
+		tree, err := kdtree.New(c.points)
+		if tree != nil || !errors.Is(err, c.want) {
+			t.Errorf("%s: got %v, %v; want nil and an error wrapping %v", c.name, tree, err, c.want)
+		}
+	}
+
+	tree := mustNew(t, []kdtree.Point{NewEuclideanPoint(0.0, 0.0, 0.0), NewEuclideanPoint(1.0, 1.0, 1.0)})
+	expectPanicWith(t, "target with wrong dimension", kdtree.ErrDimensionMismatch, func() {
 		tree.KNN(NewEuclideanPoint(0.0, 0.0), 1)
 	})
 }
@@ -255,7 +279,7 @@ func TestManyDuplicates(t *testing.T) {
 		points[i] = NewEuclideanPoint(1.0, 1.0, 1.0)
 	}
 	points[123] = NewEuclideanPoint(0.0, 0.0, 0.0)
-	tree := kdtree.New(points)
+	tree := mustNew(t, points)
 	ans := tree.KNN(NewEuclideanPoint(0.0, 0.0, 0.0), 2)
 	checkKNNResult(t, ans, points[123], points[0])
 }
@@ -265,13 +289,19 @@ func TestDeprecatedNewKDTree(t *testing.T) {
 	p2 := NewEuclideanPoint(1.0, 1.0)
 	tree := kdtree.NewKDTree([]kdtree.Point{p2, p1})
 	checkKNNResult(t, tree.KNN(NewEuclideanPoint(0.1, 0.1), 2), p1, p2)
+
+	// NewKDTree keeps its old signature, so it panics where New returns an
+	// error.
+	expectPanicWith(t, "NewKDTree with mixed dimensions", kdtree.ErrDimensionMismatch, func() {
+		kdtree.NewKDTree([]kdtree.Point{NewEuclideanPoint(0.0), NewEuclideanPoint(0.0, 0.0)})
+	})
 }
 
 func BenchmarkNew(b *testing.B) {
 	points := randomPoints(rand.New(rand.NewSource(3)), 100000, 3, false)
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		kdtree.New(points)
+		mustNew(b, points)
 	}
 }
 
@@ -282,12 +312,12 @@ func BenchmarkNewDuplicates(b *testing.B) {
 	}
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		kdtree.New(points)
+		mustNew(b, points)
 	}
 }
 
 func BenchmarkKNN(b *testing.B) {
-	tree := kdtree.New(randomPoints(rand.New(rand.NewSource(4)), 100000, 3, false))
+	tree := mustNew(b, randomPoints(rand.New(rand.NewSource(4)), 100000, 3, false))
 	target := NewEuclideanPoint(0.5, 0.5, 0.5)
 	b.ReportAllocs()
 	b.ResetTimer()
