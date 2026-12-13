@@ -7,6 +7,8 @@ import (
 	"sort"
 )
 
+// Point represents a point in an n-dimensional space with a distance
+// definition.
 type Point interface {
 	// Return the total number of dimensions
 	Dim() int
@@ -27,14 +29,17 @@ type PointBase struct {
 	Vec []float64
 }
 
+// Dim implements Dim in the Point interface. It returns len(b.Vec).
 func (b PointBase) Dim() int {
 	return len(b.Vec)
 }
 
+// GetValue implements GetValue in the Point interface. It returns b.Vec[dim].
 func (b PointBase) GetValue(dim int) float64 {
 	return b.Vec[dim]
 }
 
+// NewPointBase creates a PointBase holding a copy of vals.
 func NewPointBase(vals []float64) PointBase {
 	ret := PointBase{}
 	for _, val := range vals {
@@ -50,12 +55,16 @@ type kdTreeNode struct {
 	rightChild     *kdTreeNode
 }
 
+// KDTree is a KD tree that answers k-nearest-neighbour queries over a fixed
+// set of points. Create one with New.
 type KDTree struct {
 	root *kdTreeNode
 	dim  int
 	size int
 }
 
+// Dim returns the number of dimensions of the tree's points, or 0 if the tree
+// is empty.
 func (t *KDTree) Dim() int {
 	if t == nil {
 		return 0
@@ -113,9 +122,9 @@ func search(p *kdTreeNode, hp *kNNHeapHelper, target Point, k int) {
 	}
 }
 
-// NewKDTree builds a tree from points. The points slice is not modified.
+// New builds a tree from points. The points slice is not modified.
 // It panics if a point has no dimensions or the points differ in dimension.
-func NewKDTree(points []Point) *KDTree {
+func New(points []Point) *KDTree {
 	if len(points) == 0 {
 		return &KDTree{}
 	}
@@ -135,6 +144,13 @@ func NewKDTree(points []Point) *KDTree {
 		dim:  dim,
 		size: len(pts),
 	}
+}
+
+// NewKDTree is the same as New.
+//
+// Deprecated: Use New instead.
+func NewKDTree(points []Point) *KDTree {
+	return New(points)
 }
 
 func createKDTree(points []Point, depth int, dim int) *kdTreeNode {
