@@ -26,14 +26,24 @@ type Point interface {
 	GetValue(dim int) float64
 	// Return the distance between two points
 	Distance(p Point) float64
-	// Return the distance between the point and the plane X_{dim}=val
+	// Return the distance between the point and the plane X_{dim}=val.
+	// It must use the same units as Distance (e.g. both squared) and must
+	// never exceed the Distance to any point on the other side of the plane,
+	// otherwise KNN may return wrong results.
 	PlaneDistance(val float64, dim int) float64
 }
 ```
-Here is an example of implementing ```Point``` interface with square of Euclidean distance as the ```Distance``` definition:
+Here is an example of implementing ```Point``` interface with square of Euclidean distance as the ```Distance``` definition. Together with the next code block, it forms a complete program:
 ```go
+package main
+
+import (
+	"fmt"
+
+	"github.com/hongshibao/go-kdtree"
+)
+
 type EuclideanPoint struct {
-	Point
 	Vec []float64
 }
 
@@ -45,7 +55,7 @@ func (p *EuclideanPoint) GetValue(dim int) float64 {
 	return p.Vec[dim]
 }
 
-func (p *EuclideanPoint) Distance(other Point) float64 {
+func (p *EuclideanPoint) Distance(other kdtree.Point) float64 {
 	var ret float64
 	for i := 0; i < p.Dim(); i++ {
 		tmp := p.GetValue(i) - other.GetValue(i)
@@ -74,12 +84,12 @@ func main() {
 	p2 := NewEuclideanPoint(0.0, 0.0, 1.0)
 	p3 := NewEuclideanPoint(0.0, 1.0, 0.0)
 	p4 := NewEuclideanPoint(1.0, 0.0, 0.0)
-	points := make([]Point, 0)
+	points := make([]kdtree.Point, 0)
 	points = append(points, p1)
 	points = append(points, p2)
 	points = append(points, p3)
 	points = append(points, p4)
-	tree := NewKDTree(points)
+	tree := kdtree.NewKDTree(points)
 	targetPoint := NewEuclideanPoint(0.0, 0.0, 0.1)
 	neighbours := tree.KNN(targetPoint, 2)
 	for idx, p := range neighbours {
