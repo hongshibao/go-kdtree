@@ -1,7 +1,10 @@
 # KDTree
+[![Go Reference](https://pkg.go.dev/badge/github.com/hongshibao/go-kdtree.svg)](https://pkg.go.dev/github.com/hongshibao/go-kdtree)
 [![Maintainability](https://api.codeclimate.com/v1/badges/68ed481fb60be91970b8/maintainability)](https://codeclimate.com/github/hongshibao/go-kdtree/maintainability)
 
 Golang implementation of KD tree (https://en.wikipedia.org/wiki/K-d_tree) data structure
+
+API documentation, with runnable examples, is on [pkg.go.dev](https://pkg.go.dev/github.com/hongshibao/go-kdtree).
 
 ## Getting started
 
