@@ -4,7 +4,9 @@ import (
 	"errors"
 	"math"
 	"math/rand"
+	"slices"
 	"sort"
+	"sync"
 	"testing"
 
 	"github.com/hongshibao/go-kdtree"
@@ -490,6 +492,38 @@ func TestDimensionChecks(t *testing.T) {
 	expectPanicWith(t, "InBox with short hi", kdtree.ErrDimensionMismatch, func() {
 		tree.InBox([]float64{0.0, 0.0, 0.0}, []float64{1.0, 1.0})
 	})
+}
+
+// TestConcurrentQueries runs queries from several goroutines at once. Under
+// the race detector it checks the package's promise that queries do not
+// modify a tree.
+func TestConcurrentQueries(t *testing.T) {
+	r := rand.New(rand.NewSource(7))
+	tree := mustNew(t, randomPoints(r, 2000, 3, false, NewEuclideanPoint))
+	targets := randomPoints(r, 50, 3, false, NewEuclideanPoint)
+	lo, hi := []float64{0.2, 0.2, 0.2}, []float64{0.6, 0.6, 0.6}
+	wantKNN := make([][]*EuclideanPoint, len(targets))
+	wantWithin := make([][]*EuclideanPoint, len(targets))
+	for i, target := range targets {
+		wantKNN[i] = tree.KNN(target, 5)
+		wantWithin[i] = tree.Within(target, 0.01)
+	}
+	wantInBox := len(tree.InBox(lo, hi))
+
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			for i, target := range targets {
+				if !slices.Equal(tree.KNN(target, 5), wantKNN[i]) ||
+					!slices.Equal(tree.Within(target, 0.01), wantWithin[i]) ||
+					len(tree.InBox(lo, hi)) != wantInBox {
+					t.Errorf("concurrent queries for target %d gave different results", i)
+					return
+				}
+			}
+		})
+	}
+	wg.Wait()
 }
 
 func TestManyDuplicates(t *testing.T) {
